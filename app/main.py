@@ -1,10 +1,11 @@
 import logging
-from fastapi import FastAPI, Depends, HTTPException
+from fastapi.security import OAuth2PasswordRequestForm
+from fastapi import FastAPI, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from app.database import SessionLocal
 from app.schemas import ApplicationCreate, ApplicationResponse, ApplicationDelete, ApplicationUpdate, UserCreate,UserResponse
 from app.models import Application, User
-from app.security import hash_password, verify_password
+from app.security import hash_password, verify_password, create_access_token
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -50,6 +51,26 @@ def get_db():
         yield db 
     finally:
         db.close()
+
+
+@app.post("/login")
+def login(
+    form_data: OAuth2PasswordRequestForm = Depends(),
+    db: Session = Depends(get_db),
+):
+    user = db.query(User).filter(
+        (User.email == form_data.username) | (User.username == form_data.username)
+    ).first()
+
+    if not user or not verify_password(form_data.password, user.hashed_password):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Incorrect username/email or password",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    access_token = create_access_token(data={"sub": str(user.id)})
+    return {"access_token": access_token, "token_type": "bearer"}
 
 @app.post("/users/register",response_model=UserResponse,status_code=201)
 def User_Register(user : UserCreate, db: Session = Depends(get_db) ):
