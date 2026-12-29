@@ -2,7 +2,7 @@ import logging
 from fastapi.security import OAuth2PasswordRequestForm
 from fastapi import FastAPI, Depends, HTTPException, status
 from sqlalchemy.orm import Session
-from app.database import SessionLocal
+from app.database import get_db
 from app.schemas import ApplicationCreate, ApplicationResponse, ApplicationDelete, ApplicationUpdate, UserCreate,UserResponse
 from app.models import Application, User
 from app.security import hash_password, verify_password, create_access_token
@@ -44,14 +44,6 @@ def home():
         "status": "running",
         "version": "0.1.0",
     }
-
-def get_db():
-    db = SessionLocal()
-    try:
-        yield db 
-    finally:
-        db.close()
-
 
 @app.post("/login")
 def login(
