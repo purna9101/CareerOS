@@ -54,7 +54,9 @@ CareerOS/
 │   ├── env.py           # Uses DATABASE_URL from app.database
 │   └── versions/        # Database migration scripts
 ├── test/
+│   ├── __init__.py
 │   └── test_applications.py
+├── .gitignore
 ├── alembic.ini
 ├── requirements.txt
 └── README.md
@@ -82,7 +84,7 @@ flowchart TD
     E -->|Unexpected Error| J["Exception Handler"]
     J --> K["HTTP 500 Response"]
 
-    G --> L["Response Serialization"]
+    E --> L["Response Serialization"]
     L --> M["HTTP Response"]
 ```
 
@@ -111,12 +113,13 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    A["POST /login (Form Data)"] --> B["Query User by Email or Username"]
-    B --> C{"User Exists & Password Valid?"}
+    A["POST /login (Form Data)"] --> B["get_db() Dependency (app/database.py)"]
+    B --> C["Query User by Email or Username"]
+    C --> D{"User Found & verify_password()?"}
 
-    C -->|No| D["HTTP 401 Unauthorized"]
-    C -->|Yes| E["create_access_token() (HS256 JWT)"]
-    E --> F["Return Bearer Token"]
+    D -->|No| E["HTTP 401 Unauthorized (WWW-Authenticate: Bearer)"]
+    D -->|Yes| F["create_access_token() (HS256 JWT)"]
+    F --> G["Return Bearer Token"]
 ```
 
 ### Component responsibilities
@@ -124,6 +127,7 @@ flowchart TD
 | Component         | Responsibility                                                    |
 | ----------------- | ----------------------------------------------------------------- |
 | FastAPI           | HTTP routing, endpoint execution, CORS, and dependency injection  |
+| Uvicorn           | ASGI server for running the FastAPI application                   |
 | Pydantic          | Request validation, field constraints, and response serialization |
 | SQLAlchemy        | ORM models, database sessions, and database operations            |
 | PostgreSQL        | Persistent storage and database-level integrity                   |
@@ -178,7 +182,9 @@ Stores registered user information.
   1. `1bc05e082fc7` — create initial `applications` table
   2. `c4d3f78efe46` — add application database constraints
   3. `5f43537b1127` — add `users` table
-  4. `79660e805f47` — add `user_id` foreign key to `applications`
+  4. `79660e805f47` — add `user_id` foreign key to `applications` *(requires existing rows in `applications` to be empty or backfilled before upgrading, as `user_id` is `NOT NULL` with no default)*
+
+`alembic/env.py` reads `DATABASE_URL` directly from `app.database`, overriding the placeholder `sqlalchemy.url` in `alembic.ini`.
 
 ## Validation and Error Handling
 
@@ -186,11 +192,12 @@ CareerOS validates incoming data before processing database operations.
 
 ### Request validation
 
-- Required text fields reject empty or whitespace-only values (after stripping).
+- Required text fields reject non-string, empty, or whitespace-only values (after stripping).
 - Company, position, username, and password fields enforce a maximum length of 255 characters.
 - Application statuses are stripped, lowercased, and restricted to the `ApplicationStatus` enum.
 - User email addresses are validated using `EmailStr`.
-- Registration passwords require at least 8 characters.
+- Registration passwords require at least 8 characters (evaluated after stripping leading/trailing whitespace).
+- Duplicate registration checks compare `email` and `username` using exact equality.
 
 ### HTTP status & error handling
 
@@ -198,7 +205,7 @@ CareerOS validates incoming data before processing database operations.
 | ------ | -------------------------------------------- |
 | `200`  | Successful request                           |
 | `201`  | User successfully registered                 |
-| `401`  | Incorrect username/email or password         |
+| `401`  | Incorrect username/email or password (`WWW-Authenticate: Bearer`) |
 | `404`  | Requested application not found              |
 | `409`  | Duplicate username or email                  |
 | `422`  | Request validation failed                    |
@@ -218,14 +225,14 @@ Unexpected errors are logged internally via Python `logging` without exposing ex
 
 CareerOS uses `pytest` and FastAPI's `TestClient`.
 
-The test suite in `test/test_applications.py` uses a dedicated PostgreSQL test database (`TEST_DATABASE_URL`), wraps each test in a rolled-back transaction, and overrides FastAPI's `get_db` dependency. It covers:
+The test suite in `test/test_applications.py` uses a dedicated PostgreSQL test database (`TEST_DATABASE_URL`, loaded via `.env` when `app.main` is imported), wraps each test in a rolled-back transaction, and overrides FastAPI's `get_db` dependency. It covers:
 
 - Application creation, retrieval, patching, and deletion
 - Validation errors (invalid status, blank company, oversized company)
 - Missing application (`404`) handling
 - `global_exception_handler` (`500`) response format
 
-> **Note:** The existing application tests predate the non-nullable `user_id` foreign key constraint and need to be updated once authentication and ownership are wired into `/applications`. Automated tests for `/users/register`, `/login`, `PUT`, and query filters have not yet been added.
+> **Note:** `test/test_applications.py` does not create tables or run migrations automatically—the test database must already have the schema applied. In addition, the existing application tests predate the non-nullable `user_id` foreign key constraint and need to be updated once authentication and ownership are wired into `/applications`. Automated tests for `/users/register`, `/login`, `PUT`, and query filters have not yet been added.
 
 Run automated tests:
 
@@ -253,14 +260,14 @@ Interactive API documentation is available through FastAPI Swagger UI at `/docs`
 
 ### Application endpoints
 
-| Method   | Endpoint                         | Description                             |
-| -------- | -------------------------------- | --------------------------------------- |
-| `POST`   | `/applications`                  | Create an application *(see WIP note)*  |
-| `GET`    | `/applications`                  | List applications with optional filters |
-| `GET`    | `/applications/{application_id}` | Retrieve an application                 |
-| `PUT`    | `/applications/{application_id}` | Replace an application                  |
-| `PATCH`  | `/applications/{application_id}` | Partially update an application         |
-| `DELETE` | `/applications/{application_id}` | Delete an application                   |
+| Method   | Endpoint                         | Description                                                                                              |
+| -------- | -------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `POST`   | `/applications`                  | Create an application *(no `response_model` yet; see WIP note about `user_id`)*                          |
+| `GET`    | `/applications`                  | List applications; optional filters: `company` (`ilike` substring), `position` (`ilike` substring), `status` (`ilike` exact) |
+| `GET`    | `/applications/{application_id}` | Retrieve an application by ID (`ApplicationResponse`)                                                    |
+| `PUT`    | `/applications/{application_id}` | Replace an application *(currently uses `response_model=ApplicationCreate`, omitting `id`, and passes enum object instead of `.value`)* |
+| `PATCH`  | `/applications/{application_id}` | Partially update an application (`ApplicationResponse`)                                                  |
+| `DELETE` | `/applications/{application_id}` | Delete an application (`{"message": "application deleted"}`)                                             |
 
 ### Registration example
 
@@ -358,9 +365,11 @@ ALGORITHM=HS256
 ACCESS_TOKEN_EXPIRE_MINUTES=30
 ```
 
-Replace the placeholders with your local PostgreSQL credentials and a strong random secret key.
+Replace the placeholders with your local PostgreSQL credentials and a strong random secret key (for example: `python -c "import secrets; print(secrets.token_hex(32))"`). `ALGORITHM` defaults to `HS256` and `ACCESS_TOKEN_EXPIRE_MINUTES` defaults to `30` (parsed as an integer).
 
 Never commit `.env` files, database credentials, or secret keys.
+
+> **CORS:** Local development currently allows requests from `http://127.0.0.1:5500`.
 
 ### 5. Apply database migrations
 
