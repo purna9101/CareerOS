@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.schemas import ApplicationCreate, ApplicationResponse, ApplicationDelete, ApplicationUpdate, UserCreate,UserResponse
 from app.models import Application, User
-from app.security import hash_password, verify_password, create_access_token
+from app.security import hash_password, verify_password, create_access_token, get_current_user
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -87,16 +87,17 @@ def User_Register(user : UserCreate, db: Session = Depends(get_db) ):
     db.refresh(new_user)
     return new_user
 
-@app.post("/applications")
+@app.post("/applications", response_model=ApplicationResponse, status_code=201)
 def create_application(
     application: ApplicationCreate,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
-    
     new_application = Application(
         company=application.company,
         position=application.position,
         status=application.status.value,
+        user_id=current_user.id,  # Enforced server-side from verified JWT
     )
 
     db.add(new_application)
